@@ -21,6 +21,8 @@ module floppy (
 	// main clock
 	input        clk,
 	input        clk8m_en,
+	input        fast,         // instant spin-up
+	input        fast_rate,    // 4x data rate (read sector only; keeps writes & motor timeout accurate)
 
 	input        select,
 	input        motor_on,
@@ -254,7 +256,9 @@ always @(posedge clk) begin
 	else if(clk8m_en) begin
 		spin_up_counter <= spin_up_counter + DISK_RATE;
       
-		if(motor_on_sel) begin
+		if(motor_on_sel && fast) begin
+			rate <= DISK_RATE;
+		end else if(motor_on_sel) begin
 			// spinning up
 			if(spin_up_counter > SPIN_UP_CLKS) begin
 				if(rate < DISK_RATE)
@@ -278,15 +282,16 @@ end
 reg data_clk;
 reg data_clk_en;
 reg [31:0] clk_cnt;
+wire [31:0] rate_eff = fast_rate ? {rate[29:0], 2'b00} : rate;
 always @(posedge clk) begin
 	data_clk_en <= 0;
 	if(clk8m_en) begin
-		if(clk_cnt + rate > CLK_EN*1000/2) begin
-			clk_cnt <= clk_cnt - (CLK_EN*1000/2 - rate);
+		if(clk_cnt + rate_eff > CLK_EN*1000/2) begin
+			clk_cnt <= clk_cnt - (CLK_EN*1000/2 - rate_eff);
 			data_clk <= !data_clk;
 			if (~data_clk) data_clk_en <= 1;
 		end else
-			clk_cnt <= clk_cnt + rate;
+			clk_cnt <= clk_cnt + rate_eff;
 	end
 end
 

@@ -20,6 +20,7 @@
 module fdc1772 (
 	input            clkcpu, // system cpu clock.
 	input            clk8m_en,
+	input            fast,       // fast floppy: instant spin-up/seek, 4x read rate, no sector wait
 
 	// external set signals
 	input      [W:0] floppy_drive,
@@ -262,6 +263,8 @@ wire       fdn_sector_hdr[FD_NUM];
 wire       fdn_sector_data[FD_NUM];
 wire       fdn_dclk[FD_NUM];
 
+wire fast_read = fast && busy && (cmd[7:5] == 3'b100);
+
 generate
 	genvar i;
 	
@@ -270,6 +273,8 @@ generate
 		floppy #(.CLK_EN(CLK_EN)) floppy
 		(
 			.clk         ( clkcpu             ),
+			.fast        ( fast               ),
+			.fast_rate   ( fast_read          ),
 			.clk8m_en    ( clk8m_en           ),
 
 			// control signals into floppy
@@ -449,7 +454,7 @@ always @(posedge clkcpu) begin
 				RNF <= 1'b0;
 				motor_on <= 1'b1;
 				// 'h' flag '0' -> wait for spin up
-				if (!motor_on && !cmd[3]) motor_spin_up_sequence <= 6;   // wait for 6 full rotations
+				if (!motor_on && !cmd[3]) motor_spin_up_sequence <= fast ? 4'd0 : 4'd6;   // wait for 6 full rotations
 			end
 
 			// handle "forced interrupt"
@@ -532,15 +537,15 @@ always @(posedge clkcpu) begin
 						else
 							track_inc_strobe <= 1'b1;
 
-					step_pulse_cnt <= STEP_PULSE_CLKS - 1'd1;
-					step_rate_cnt <= step_rate_clk;
+					step_pulse_cnt <= fast ? 16'd16 : (STEP_PULSE_CLKS - 1'd1);
+					step_rate_cnt  <= fast ? 20'd64 : step_rate_clk;
 
 					seek_state <= (!cmd[6] && !cmd[5]) ? 0 : 2; // loop for seek/restore
 				   end
 
 				// verify
 				2: begin
-					if (cmd[2]) begin
+					if (cmd[2] && !fast) begin
 						delay_cnt <= 16'd3*CLK_EN; // TODO: implement verify, now just delay one more step
 					end
 					seek_state <= 3;
@@ -571,7 +576,7 @@ always @(posedge clkcpu) begin
 					busy <= 1'b0;
 					irq_set <= 1'b1; // emit irq when command done
 					RNF <= 1'b1;
-				end else if (cmd[2] && !notready_wait) begin
+				end else if (cmd[2] && !notready_wait && !fast) begin
 					// e flag: 15 ms settling delay
 					delay_cnt <= 16'd15*CLK_EN;
 					notready_wait <= 1'b1;
@@ -596,7 +601,7 @@ always @(posedge clkcpu) begin
 								// we are busy until the right sector header passes under 
 								// the head and the sd-card controller indicates the sector
 								// is in the fifo
-								if(fd_ready && fd_sector_hdr && (fd_sector == sector)) data_transfer_start <= 1'b1;
+								if(fd_ready && (fast || (fd_sector_hdr && (fd_sector == sector)))) data_transfer_start <= 1'b1;
 
 								if(data_transfer_done) begin
 									data_transfer_state <= 2'b00;
